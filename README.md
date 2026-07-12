@@ -21,3 +21,9 @@ npm test
 
 The bank round-trip test loads the real project ROM, edits and repacks a sample,
 then verifies that the patched bank reopens with the expected metadata and PCM.
+
+## Standalone edition
+
+`npm run build:standalone` creates `standalone/nds-granulator-patcher.html`.
+That single file contains the interface and all required code. It can be opened
+directly from Finder and works offline without a web server or installation.
