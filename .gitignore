@@ -1,0 +1,9 @@
+.DS_Store
+build/
+*.nds
+*.dsv
+*.sav
+assets/sample.bin
+assets/sample.raw
+assets/sample_bank.bin
+source/sample_bank_meta.h
