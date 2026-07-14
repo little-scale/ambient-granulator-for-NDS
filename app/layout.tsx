@@ -7,20 +7,20 @@ export async function generateMetadata(): Promise<Metadata> {
   const host = requestHeaders.get("host") ?? "localhost:3000";
   const protocol = requestHeaders.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
   const previewImage = `${protocol}://${host}/og.png`;
-  const description = "Edit, preview, trim and patch sample banks for the NDS Granulator homebrew ROM.";
+  const description = "Edit, preview, trim and patch sample banks for Ambient Granulator for NDS.";
 
   return {
-    title: "NDS Granulator Patcher",
+    title: "Ambient Granulator for NDS — Patcher",
     description,
     openGraph: {
-      title: "NDS Granulator Patcher",
+      title: "Ambient Granulator for NDS — Patcher",
       description,
       type: "website",
-      images: [{ url: previewImage, width: 1731, height: 909, alt: "NDS Granulator Patcher waveform editor" }],
+      images: [{ url: previewImage, width: 1731, height: 909, alt: "Ambient Granulator for NDS sample editor" }],
     },
     twitter: {
       card: "summary_large_image",
-      title: "NDS Granulator Patcher",
+      title: "Ambient Granulator for NDS — Patcher",
       description,
       images: [previewImage],
     },

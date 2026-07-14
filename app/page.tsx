@@ -46,14 +46,16 @@ function Waveform({ sample, onChange }: {
     const startX = sample.trimStart / sample.data.length * width;
     const endX = sample.trimEnd / sample.data.length * width;
     const samplesPerPixel = sample.data.length / width;
+    const displayGain = Math.pow(10, sample.gainDb / 20);
     for (let x = 0; x < width; x++) {
       const first = Math.floor(x * samplesPerPixel);
       const last = Math.min(sample.data.length, Math.ceil((x + 1) * samplesPerPixel));
       let minimum = 1;
       let maximum = -1;
       for (let i = first; i < last; i++) {
-        minimum = Math.min(minimum, sample.data[i]);
-        maximum = Math.max(maximum, sample.data[i]);
+        const value = Math.max(-1, Math.min(1, sample.data[i] * displayGain));
+        minimum = Math.min(minimum, value);
+        maximum = Math.max(maximum, value);
       }
       context.strokeStyle = x < startX || x > endX ? "#444" : "#fff";
       context.beginPath();
@@ -114,7 +116,7 @@ export default function Home() {
   const [location, setLocation] = useState<BankLocation | null>(null);
   const [samples, setSamples] = useState<SampleItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [status, setStatus] = useState<Status>({ message: "Drop a compatible NDS Granulator ROM to begin." });
+  const [status, setStatus] = useState<Status>({ message: "Drop an Ambient Granulator for NDS ROM to begin." });
   const [romDrag, setRomDrag] = useState(false);
   const [audioDrag, setAudioDrag] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -123,7 +125,7 @@ export default function Home() {
 
   const selected = samples.find(sample => sample.id === selectedId) ?? null;
   const estimated = useMemo(() => samples.length ? estimatedBankBytes(samples) : DATA_OFFSET, [samples]);
-  const capacity = location?.capacity ?? 3 * 1024 * 1024;
+  const capacity = location?.capacity ?? 16 * 1024 * 1024;
   const usage = Math.min(100, estimated / capacity * 100);
   const over = estimated > capacity || samples.length > MAX_ENTRIES;
 
@@ -260,7 +262,7 @@ export default function Home() {
   return <main className="app-shell">
     <header className="masthead">
       <div>
-        <h1>NDS GRANULATOR PATCHER</h1>
+        <h1>AMBIENT GRANULATOR PATCHER</h1>
         <p>sample bank editor · everything runs locally in this browser</p>
       </div>
       <div className="format-stamp">PCM16 · MONO · {TARGET_RATE} HZ</div>
@@ -313,7 +315,7 @@ export default function Home() {
           <div className="transport"><button disabled={!selected} onClick={preview}>PLAY</button><button disabled={!isPlaying} onClick={stopPreview}>STOP</button></div>
         </div>
         <Waveform sample={selected} onChange={updateSelected} />
-        <p className="hint">Drag the IN and OUT boundaries. Grey audio is excluded; preview and export use the white region only.</p>
+        <p className="hint">Drag the IN and OUT boundaries. Grey audio is excluded; preview and export use the white region only. For reliable original-DS playback, keep each prepared sample around 64 seconds / 2 MiB or less.</p>
 
         <div className="editor-grid">
           <label>NAME<input value={selected?.name ?? ""} maxLength={31} disabled={!selected} onChange={event => updateSelected({ name: event.target.value })} /></label>

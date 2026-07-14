@@ -53,7 +53,7 @@ export function locateBank(rom: Uint8Array): BankLocation {
   if (matches.length !== 1) {
     throw new Error(matches.length
       ? "ROM contains more than one granulator bank signature."
-      : "No NDS Granulator sample bank found. Load a compatible homebrew ROM.");
+      : "No Ambient Granulator sample bank found. Load a compatible homebrew ROM.");
   }
   const offset = matches[0];
   const version = readU32(rom.subarray(offset), 8);

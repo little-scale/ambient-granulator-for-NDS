@@ -31,7 +31,7 @@ const html = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>NDS Granulator Patcher — Standalone</title>
+  <title>Ambient Granulator for NDS — Standalone Patcher</title>
   <style>${css}</style>
 </head>
 <body>

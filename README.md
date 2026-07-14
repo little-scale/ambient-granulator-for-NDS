@@ -1,6 +1,6 @@
-# NDS Granulator Patcher
+# Ambient Granulator for NDS — Sample Patcher
 
-An offline-first browser editor for the NDS Granulator homebrew sample bank.
+An offline-first browser editor for the Ambient Granulator for NDS sample bank.
 
 Features:
 
