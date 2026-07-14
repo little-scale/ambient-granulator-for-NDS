@@ -5,6 +5,22 @@ DS ROM.
 The WAV in `samples/` is converted at build time, embedded in the ROM, and drawn
 as a waveform across the lower touchscreen.
 
+## Quickstart
+
+1. Download the newest `.nds` binary from [GitHub
+   Releases](https://github.com/little-scale/ambient-granulator-for-NDS/releases/latest).
+2. Copy it to the microSD card used by your DS-compatible flashcart or homebrew
+   launcher. On a 2DS/3DS, a DS flashcart launches it in DS compatibility mode
+   automatically.
+3. Launch **Ambient Granulator** and touch or drag across the lower-screen
+   waveform to set the position and trigger grains.
+4. Use the D-pad to navigate the upper-screen grid. Hold **B** with the D-pad
+   to edit values; tap **B** to trigger, **L** to toggle Freeze, **R** to record
+   the microphone, **Select** to choose a sample, and **X** to restore defaults.
+
+The normal release contains a 16 MiB patchable sample bank. Older flashcart
+kernels that cannot load it can use the compact R4 build instructions below.
+
 ## Repository contents
 
 - `source/`: Nintendo DS application, audio engine, networking and interface
