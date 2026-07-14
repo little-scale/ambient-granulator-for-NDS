@@ -315,3 +315,16 @@ npm run dev
 
 Open the printed local address, drop `nds_granulator.nds`, then add or edit
 samples. All ROM and audio processing stays in the browser.
+
+## Licence
+
+The application source, browser patcher, build scripts and documentation are
+copyright © 2026 Sebastian Tomczak and released under the [MIT
+Licence](LICENSE).
+
+The original WAV recordings in `samples/` are copyright © 2026 Sebastian
+Tomczak and released separately under [Creative Commons Attribution 4.0
+International](samples/LICENSE.md). Suggested attribution is “Ambient
+Granulator for NDS samples” by Sebastian Tomczak, licensed under CC BY 4.0.
+
+Third-party tools and dependencies retain their respective licences.
