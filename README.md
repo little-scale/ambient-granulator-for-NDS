@@ -2,8 +2,8 @@
 
 An ambient granular sampler and performance instrument for a standard Nintendo
 DS ROM.
-The WAV in `samples/` is converted at build time, embedded in the ROM, and drawn
-as a waveform across the lower touchscreen.
+The WAV files in `samples/` are converted at build time, embedded in the ROM,
+and drawn as waveforms across the lower touchscreen.
 
 ## Quickstart
 
@@ -87,9 +87,39 @@ diagnostics.
 ## Grain parameters
 
 The factory preset is 98 BPM at 1/8-note sync, ±24 px Range, 420 ms Length,
-50% Attack and Release, 100% Pan deviation, 70% Reverb, 99% Feedback, 100%
-Size and 10% Damp. Pitch, Gain and Pan start centred at zero; Freeze, HPF and
-LPF start off. Press **X** to restore this preset and centre the playhead.
+50% Attack and Release, 0 dB Gain, 50% Pan deviation, 100% Reverb, 99.9%
+Feedback, 100% Size and 5% Damp. Pitch, Fine and Pan start centred at zero;
+both pitch deviations start at zero, and Freeze, HPF and LPF start off. Press
+**X** to restore this preset and centre the playhead.
+
+At startup, one bank sample is selected at random, Pitch is set to one of
+`0`, `+7`, `+12`, `+17`, or `+19` semitones, and the playhead is placed
+at a pseudo-random position within the middle half of the waveform. A
+four-grain opening burst is then launched and Freeze engages after
+approximately one second. All three random choices happen before the first
+grain is produced. The opening gesture does not change the editable `GRAINS`
+value. Pressing **X** restores the factory parameters with Pitch at zero,
+Freeze off, and the playhead centred.
+
+## Kiosk mode
+
+`KIOSK MODE` appears at the top left of the waveform screen while no control
+input has been recognized since launch. Every independently randomized 30–60
+seconds, kiosk mode:
+
+1. loads a different random bank sample when more than one is available;
+2. turns Freeze off;
+3. selects Pitch from `0`, `+7`, or `+12` semitones;
+4. selects a new central Position from the middle half of the waveform;
+5. launches the current editable `GRAINS` count around that position using the
+   current Range; and
+6. turns Freeze back on after approximately one second.
+
+Any DS button press, release or held state, any touchscreen contact/gesture, or
+an incoming OSC packet permanently stops kiosk scheduling for that run and
+removes the waveform label. If intervention occurs during the one-second open
+capture, the pending automatic refreeze is cancelled. Restart the ROM to enter
+kiosk mode again.
 
 - Range: signed horizontal deviation in pixels. Positive values are displayed
   as `+-N` and spread grains to either side between two boundaries. Negative
@@ -97,7 +127,10 @@ LPF start off. Press **X** to restore this preset and centre the playhead.
   single boundary on its right. Zero disables positional spread.
 - Pitch: -24 to +24 semitones
 - Pitch deviation: random semitone deviation applied independently per grain
-- Clock: `FREE` uses the millisecond interval; `SYNC` uses BPM and division
+- Fine: -100 to +100 cents, applied after Pitch
+- Fine deviation: random cent deviation applied independently per grain
+- Clock: `FREE` displays and uses the millisecond Interval; `SYNC` displays and
+  uses BPM and Division
 - BPM: synchronized tempo from 40 to 240 BPM
 - Division: synchronized triggers at 1/8, 1/16, 1/32, or 1/64 notes
 - Interval: free-clock trigger spacing from 20 to 1000 ms
@@ -106,13 +139,16 @@ LPF start off. Press **X** to restore this preset and centre the playhead.
 - Length: 20 to 500 ms
 - Attack and release: 0 to 50% of the grain duration
 - Gain: -24 dB to +18 dB clip gain, defaulting to 0 dB
-- Volume: 0 to 100%
+- Volume: 0 to 200%
 - Pan: -100% left to +100% right, with 0% centered
 - Pan divergence: random per-grain deviation around Pan, from 0 to 100%
 - Reverb: wet/dry crossfade from 0% (only dry grains) to 100% (only reverb)
-- Feedback: reverb regeneration from 0 to a stable maximum of 99%; higher
-  values ring for substantially longer
-- Size: scales the four delay-line lengths, from short ambience to a larger room
+- Feedback: reverb regeneration in whole-percent steps from 0% through 99%,
+  followed by fine 0.1% steps through 99.9%; the final range rings for
+  substantially longer without entering the permanent Freeze state
+- Size: scales the comb and diffusion delay lengths from 40% to 100% of their
+  maximum lengths, changing reflection spacing and coloration rather than
+  feedback or decay directly
 - Damp: progressively removes high frequencies from the feedback path
 - Freeze: holds the current reverb texture at unity feedback, blocks new audio
   from entering the reverb, and temporarily bypasses damping
@@ -120,36 +156,45 @@ LPF start off. Press **X** to restore this preset and centre the playhead.
 - LPF: stereo output low-pass from 200 Hz to 8 kHz; `OFF` at 8 kHz
 
 The two-pixel dashed white lines on the waveform show the active position range
-around the solid white touch position. Every grain flashes a four-pixel vertical stripe that
-inverts only the waveform amplitude beneath it, centered around the zero line at
-its actual randomized start position. Empty background pixels remain black.
-Markers persist for roughly 300 ms, leaving a
-short visual trail during bursts. Four rotating software grain voices allow short grains to overlap. Each
-scheduled grain chooses its own position, pitch, and timing offsets, receives its
-attack/release envelope, and plays once through the global stereo output stream.
+around the solid white touch position. Every grain flashes a four-pixel vertical
+stripe that inverts only the waveform amplitude beneath it, centered around the
+zero line at its actual randomized start position. Empty background pixels
+remain black. Markers persist for roughly 300 ms, leaving a short visual trail
+during bursts. Four rotating software grain voices allow short grains to
+overlap. Each scheduled grain chooses its own position, pitch, and timing
+offsets, receives its attack/release envelope, and plays once through the global
+stereo output stream.
 
-The synchronized scheduler uses fractional-frame timing, so subdivisions retain
-their BPM relationship even when a note interval is not an exact number of audio
-samples. Grain launches now run on the 16.384 kHz audio clock rather than the
-60 Hz display loop, so `JITTER 0` produces exact, repeatable sample intervals.
-Jitter remains active in both clock modes and varies each delay around the free
-interval or synchronized subdivision.
+The synchronized scheduler rounds each subdivision to the nearest 16.384 kHz
+audio sample. Grain launches run on that audio clock rather than the 60 Hz
+display loop, so `JITTER 0` produces exact, repeatable sample intervals at the
+rounded duration. Jitter remains active in both clock modes and varies each
+delay around the free interval or synchronized subdivision.
 
-The reverb is a fixed-point four-line feedback delay network running after the
-grain mix at 16.384 kHz. A normalized Hadamard feedback matrix creates density
-mostly with additions, while one-pole damping in each line keeps long settings
-stable and progressively darker. `FEEDBACK` directly controls regeneration and
-is capped below unity to prevent a permanently self-oscillating tail. The dry
-and wet outputs are linearly crossfaded: `REV 0%` is dry-only and `REV 100%` is
-reverb-only. `FREEZE ON` overrides Feedback and Damp without changing their
-saved values; new grains do not enter the frozen network, although they remain
-audible whenever the REV crossfade includes some dry signal.
+The reverb is a fixed-point, Freeverb-style network running after the grain mix
+at 16.384 kHz. Each stereo channel has eight parallel feedback combs with
+deliberately irregular lengths, followed by four serial all-pass diffusion
+stages. One-pole damping in every comb keeps long settings stable and
+progressively darker. `FEEDBACK` directly controls regeneration. Fine steps
+from 99.1% to 99.9% provide very long decays while remaining below unity;
+Freeze is still the only non-decaying state. The dry and wet outputs are
+linearly crossfaded: `REV 0%` is dry-only and `REV 100%` is reverb-only.
+`FREEZE ON` overrides Feedback and Damp without changing their saved values;
+new grains do not enter the frozen network, although they remain audible
+whenever the REV crossfade includes some dry signal.
 
-Reverb excitation is stereo: an orthogonal encoder distributes left and right
-grain energy across all four delay lines, and the matching output decoder
-reconstructs a decorrelated stereo field. Hard-panned grains therefore excite
-the corresponding side instead of collapsing to a mono reverb input. Freeze
-zeros all four encoded inputs while retaining the circulating stereo field.
+The last three rows of the upper screen show a two-second numerical `PEAK` hold
+in dBFS followed by nearly full-width post-filter stereo `L` and `R` output
+meters. The meters include the complete signal path:
+grain gain and volume, reverb/freeze, wet/dry mixing, and the HPF/LPF. `0 dBFS`
+is digital full scale and therefore indicates that the output reached the
+clipping limit; increasingly negative readings have more headroom.
+
+Reverb excitation is stereo: left and right grains feed separate comb banks
+whose small delay offsets create decorrelation without polarity cancellation.
+Hard-panned grains therefore excite the corresponding side instead of
+collapsing to a mono reverb input. Freeze zeros both inputs while retaining the
+circulating stereo field.
 
 `GAIN` is a pre-output clip gain from -24 dB to +18 dB and defaults to 0 dB.
 It scales each grain before the existing `VOL` percentage, so clip level and
@@ -168,7 +213,9 @@ all source channels to mono, resampled to 16.384 kHz, peak-normalized per sample
 to -0.3 dBFS, converted to signed 16-bit PCM, and packed into an indexed sample
 bank. Normalization happens after resampling so it describes the PCM actually
 stored in the ROM. Silent samples remain silent. The originals are never
-modified. Add, remove, or rename WAVs and rebuild to update the bank.
+modified. Add, remove, or rename WAVs and rebuild to update the bank. The
+separate `samples-exclude/` directory is archival only and is never scanned by
+the build or browser-bank tooling.
 
 The sample bank is stored as a NitroFS file in the ROM rather than linked into
 the ARM9 executable. Only its small index and the currently selected sample are
@@ -195,8 +242,11 @@ Start Docker Desktop, then run:
 ./scripts/build.sh
 ```
 
-The playable ROM is `nds_granulator.nds`. The `.elf` in `build/` is only a
-debugging artifact.
+The build keeps `nds_granulator.nds` as the stable playable ROM for scripts and
+the browser patcher, and also emits a content-addressed copy such as
+`nds_granulator-de1ac3c2.nds`. The eight-character suffix is taken from the
+ROM's SHA-256 hash, so byte-identical builds receive the same filename. The
+`.elf` in `build/` is only a debugging artifact.
 
 The ROM is explicitly packaged with unit code `0` as strict NTR/DS-only
 software. This avoids older R4 kernels hanging at their `Loading...` screen
@@ -208,9 +258,10 @@ For unusually restrictive R4 kernels, a compact bank build is also available:
 ./scripts/build-r4.sh
 ```
 
-This produces `nds_granulator_r4.nds` with a 1 MiB ROM sample-bank reservation,
-instead of the normal patcher-friendly 16 MiB reservation. Both now have the same
-small ARM9 startup image; only their total ROM storage capacity differs.
+This produces `nds_granulator_r4.nds` and a corresponding
+`nds_granulator_r4-<hash>.nds` copy with a 1 MiB ROM sample-bank reservation,
+instead of the normal patcher-friendly 16 MiB reservation. Both now have the
+same small ARM9 startup image; only their total ROM storage capacity differs.
 
 ## Original DS Wi-Fi and OSC
 
@@ -235,6 +286,8 @@ Supported addresses:
 /grain/range             -128..128
 /grain/pitch             -24..24
 /grain/pitchdev          0..12
+/grain/fine              -100..100 cents
+/grain/finedev           0..100 cents
 /grain/clock             0 free, 1 sync
 /grain/bpm               40..240
 /grain/division          8, 16, 32, or 64
@@ -245,11 +298,11 @@ Supported addresses:
 /grain/attack            0..50
 /grain/release           0..50
 /grain/gain              -24..18
-/grain/volume            0..100
+/grain/volume            0..200
 /grain/pan               -100..100
 /grain/pandiv            0..100
 /reverb/wet              0..100
-/reverb/feedback         0..99
+/reverb/feedback         0..99.9
 /reverb/size             0..100
 /reverb/damp             0..100
 /reverb/freeze           T/F or 0/1
@@ -302,8 +355,8 @@ negative Range values never produce positions left of the orange centre:
 ./scripts/test-position.sh
 ```
 
-The control regression verifies gain, stereo reverb routing, centered/extreme
-Pan, wet/dry endpoints, and the output filters:
+The control regression verifies gain, Freeverb-style diffusion and Freeze,
+centered/extreme Pan, wet/dry endpoints, and the output filters:
 
 ```sh
 ./scripts/test-controls.sh

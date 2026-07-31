@@ -9,10 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "grain_timing.h"
 #include "grain_position.h"
 #include "audio_controls.h"
+#include "freeverb_lite.h"
 #include "output_filter.h"
 #include "network.h"
 #include "osc.h"
@@ -26,8 +28,6 @@
 #define GRAIN_MARKERS 16
 #define MARKER_QUEUE_SIZE 32
 #define STREAM_BUFFER_SAMPLES 1024
-#define FDN_LINES 4
-#define FDN_MAX_DELAY 2048
 #define MARKER_LIFETIME 18
 #define WAVEFORM_ZERO_Y 95
 #define MARKER_HALF_HEIGHT 32
@@ -39,6 +39,15 @@
 #define MIC_MAX_SAMPLES (SAMPLE_RATE * 4)
 #define MIC_TRANSFER_BYTES 1024
 #define MIC_MIN_SAMPLES 256
+#define METER_PEAK_HOLD_TICKS 40
+#define METER_UPDATE_FRAMES 3
+#define STARTUP_GRAINS 4
+#define KIOSK_MIN_INTERVAL_FRAMES (30 * 60)
+#define KIOSK_INTERVAL_SPAN_FRAMES (30 * 60 + 1)
+#define KIOSK_REFREEZE_FRAMES 60
+#define KIOSK_INPUT_MASK \
+    (KEY_A | KEY_B | KEY_SELECT | KEY_START | KEY_RIGHT | KEY_LEFT \
+     | KEY_UP | KEY_DOWN | KEY_R | KEY_L | KEY_X | KEY_Y | KEY_TOUCH)
 
 typedef struct {
     const char *name;
@@ -54,6 +63,8 @@ enum {
     PARAM_RANGE,
     PARAM_PITCH,
     PARAM_PITCH_DEVIATION,
+    PARAM_FINE_TUNE,
+    PARAM_FINE_DEVIATION,
     PARAM_CLOCK,
     PARAM_BPM,
     PARAM_DIVISION,
@@ -81,6 +92,8 @@ static Parameter parameters[] = {
     { "RANGE",     24, -128,  128,  1,  16, "PX" },
     { "PITCH",      0, -24,   24,  1,  12, "ST" },
     { "P DEV",      0,   0,   12,  1,   4, "ST" },
+    { "FINE",       0, -100,  100,  1,  10, "CT" },
+    { "F DEV",      0,   0,  100,  1,  10, "CT" },
     { "CLOCK",      1,   0,    1,  1,   1, "" },
     { "BPM",       98,  40,  240,  1,  10, "" },
     { "DIV",        0,   0,    3,  1,   1, "" },
@@ -91,43 +104,36 @@ static Parameter parameters[] = {
     { "ATTACK",    50,   0,   50,  5,  20, "%" },
     { "RELEASE",   50,   0,   50,  5,  20, "%" },
     { "GAIN",       0, -24,   18,  1,   6, "DB" },
-    { "VOL",      100,   0,  100,  1,  10, "%" },
+    { "VOL",      100,   0,  200,  1,  10, "%" },
     { "PAN",        0, -100,  100,  1,  10, "%" },
-    { "P DEV",    100,   0,  100,  1,  10, "%" },
-    { "REV",       70,   0,  100,  1,  10, "%" },
-    { "FEEDBACK",  99,   0,   99,  1,  10, "%" },
+    { "PN DEV",    50,   0,  100,  1,  10, "%" },
+    { "REV",      100,   0,  100,  1,  10, "%" },
+    { "FEEDBACK", 999,   0,  999,  1, 100, "%" },
     { "SIZE",     100,   0,  100,  1,  10, "%" },
-    { "DAMP",      10,   0,  100,  1,  10, "%" },
+    { "DAMP",       5,   0,  100,  1,  10, "%" },
     { "FREEZE",     0,   0,    1,  1,   1, "" },
     { "HPF",        0,   0, 4000, 50, 500, "HZ" },
     { "LPF",     8000, 200, 8000, 50, 500, "HZ" },
 };
 
 static const u8 parameter_rows[] = {
-    1, 2, 3, 5, 6, 7, 8, 9, 11,
+    1, 2, 3, 4, 5, 7, 8, 9, 8, 10, 12,
     1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15
 };
 
 static const u8 parameter_columns[] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18
 };
 
 static const u8 parameter_value_columns[] = {
-    8, 8, 8, 8, 8, 8, 8, 8, 8,
+    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
     27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27
 };
 
 static const int divisions[] = { 8, 16, 32, 64 };
-
-static const u32 pitch_frequencies[] = {
-    4096, 4340, 4598, 4871, 5161, 5468, 5793, 6137, 6502, 6889,
-    7298, 7732, 8192, 8679, 9195, 9742, 10322, 10935, 11585, 12274,
-    13004, 13777, 14596, 15464, 16384, 17358, 18390, 19484, 20643,
-    21871, 23170, 24548, 26008, 27554, 29193, 30929, 32768, 34716,
-    36781, 38968, 41285, 43742, 46341, 49097, 52016, 55109, 58386,
-    61858, 65536,
-};
+static const int startup_pitches[] = { 0, 7, 12, 17, 19 };
+static const int kiosk_pitches[] = { 0, 7, 12 };
 
 typedef struct {
     volatile bool active;
@@ -144,20 +150,29 @@ typedef struct {
 } GrainVoice;
 
 static GrainVoice grain_voices[GRAIN_VOICES];
-static s16 fdn_delay[FDN_LINES][FDN_MAX_DELAY]
-    __attribute__((aligned(32)));
-static int fdn_position[FDN_LINES];
-static s32 fdn_damped[FDN_LINES];
-static volatile int fdn_length[FDN_LINES] = { 652, 950, 1253, 1570 };
-static volatile int fdn_feedback_q15 = 24500;
-static volatile int fdn_damp_q15 = 21067;
-static volatile int fdn_wet = 32;
-static volatile bool fdn_freeze;
+static FreeverbLiteState reverb_state __attribute__((aligned(32)));
+static volatile int reverb_comb_length[FREEVERB_CHANNELS][FREEVERB_COMBS];
+static volatile int
+    reverb_allpass_length[FREEVERB_CHANNELS][FREEVERB_ALLPASSES];
+static volatile int reverb_feedback_q15 = 24500;
+static volatile int reverb_damp_q15 = 21067;
+static volatile int reverb_wet = 32;
+static volatile bool reverb_freeze;
 static OutputFilterState output_filter_state[2];
 static volatile int output_highpass_enabled;
 static volatile int output_highpass_alpha_q15;
 static volatile int output_lowpass_enabled;
 static volatile int output_lowpass_alpha_q15;
+static volatile int output_meter_block_peak[2];
+static int output_meter_level[2];
+static int output_meter_percent[2];
+static int output_meter_peak;
+static int output_meter_peak_db = -60;
+static int output_meter_peak_hold_ticks;
+static int output_meter_update_frames;
+static bool kiosk_mode_active = true;
+static int kiosk_frames_until_change;
+static int kiosk_refreeze_countdown;
 static int next_voice;
 static int selected_parameter;
 static volatile int selected_sample;
@@ -221,6 +236,9 @@ static int bank_rom_error;
 static bool bank_argv_available;
 static bool bank_dldi_valid;
 static char bank_dldi_name[25];
+
+static void draw_text(u16 *framebuffer, int column, int row,
+                      const char *text, bool inverted);
 
 static const u8 digit_font[12][7] = {
     { 14, 17, 19, 21, 25, 17, 14 },
@@ -654,6 +672,8 @@ static void render_waveform(void)
                 (waveform_framebuffer[offset] ^ 0x7FFF) | BIT(15);
         }
     }
+    if (kiosk_mode_active)
+        draw_text(waveform_framebuffer, 0, 0, "KIOSK MODE", true);
     waveform_dirty = false;
 }
 
@@ -761,6 +781,85 @@ static void draw_text(u16 *framebuffer, int column, int row,
     }
 }
 
+static void draw_meter_bar(u16 *framebuffer, int row, int x, int width,
+                           int percent)
+{
+    const int y = row * 8 + 1;
+    const int height = 6;
+    u16 paper = color(31, 31, 31);
+    u16 ink = color(0, 0, 0);
+
+    if (percent < 0)
+        percent = 0;
+    if (percent > 100)
+        percent = 100;
+
+    for (int offset_y = 0; offset_y < height; offset_y++) {
+        for (int offset_x = 0; offset_x < width; offset_x++) {
+            bool border = offset_y == 0 || offset_y == height - 1
+                       || offset_x == 0 || offset_x == width - 1;
+            bool filled = offset_x > 0
+                       && offset_x <= (width - 2) * percent / 100;
+            framebuffer[(y + offset_y) * SCREEN_WIDTH + x + offset_x] =
+                border || filled ? ink : paper;
+        }
+    }
+}
+
+static void draw_output_meter(void)
+{
+    u16 paper = color(31, 31, 31);
+
+    for (int row = 21; row <= 23; row++) {
+        for (int column = 0; column < 32; column++)
+            fill_cell(settings_framebuffer, column, row, paper);
+    }
+
+    char text[16];
+    snprintf(text, sizeof(text), "PEAK %dDBFS", output_meter_peak_db);
+    draw_text(settings_framebuffer, 32 - (int)strlen(text), 21, text, false);
+
+    draw_text(settings_framebuffer, 0, 22, "L", false);
+    draw_text(settings_framebuffer, 0, 23, "R", false);
+    draw_meter_bar(settings_framebuffer, 22, 10, 244,
+                   output_meter_percent[0]);
+    draw_meter_bar(settings_framebuffer, 23, 10, 244,
+                   output_meter_percent[1]);
+}
+
+static void draw_microphone_status(void)
+{
+    u16 paper = color(31, 31, 31);
+    char text[32];
+
+    for (int column = 8; column < 12; column++)
+        fill_cell(settings_framebuffer, column, 0, paper);
+    for (int column = 0; column < 18; column++)
+        fill_cell(settings_framebuffer, column, 18, paper);
+
+    if (microphone_recording)
+        snprintf(text, sizeof(text), "REC");
+    else if (microphone_sample_active)
+        snprintf(text, sizeof(text), "MIC");
+    else
+        snprintf(text, sizeof(text), "S%02d", selected_sample + 1);
+    draw_text(settings_framebuffer, 8, 0, text, false);
+
+    if (microphone_recording) {
+        int hundredths = microphone_capture_samples * 100 / SAMPLE_RATE;
+        snprintf(text, sizeof(text), "RECORD %d.%02d S", hundredths / 100,
+                 hundredths % 100);
+        draw_text(settings_framebuffer, 0, 18, text, true);
+    } else if (microphone_sample_active) {
+        static const char *mode_names[MICROPHONE_PCM_MODE_COUNT] = {
+            "NATIVE", "SIGN", "SWAP", "BOTH"
+        };
+        snprintf(text, sizeof(text), "PCM %s",
+                 mode_names[microphone_pcm_mode]);
+        draw_text(settings_framebuffer, 0, 18, text, false);
+    }
+}
+
 static void format_parameter_value(int index, char *text, size_t size,
                                    int field_width)
 {
@@ -801,7 +900,7 @@ static void format_parameter_value(int index, char *text, size_t size,
             snprintf(text, size, "%*s", field_width, division);
         else
             snprintf(text, size, "%s", division);
-    } else if (index == PARAM_PITCH) {
+    } else if (index == PARAM_PITCH || index == PARAM_FINE_TUNE) {
         if (padded)
             snprintf(text, size, "%+*d", field_width, parameters[index].value);
         else
@@ -818,12 +917,25 @@ static void format_parameter_value(int index, char *text, size_t size,
                      parameters[index].value);
         else
             snprintf(text, size, "%+d%%", parameters[index].value);
+    } else if (index == PARAM_REVERB_FEEDBACK) {
+        int tenths = parameters[index].value;
+        if ((tenths % 10) == 0) {
+            if (padded)
+                snprintf(text, size, "%*d%%", field_width - 1, tenths / 10);
+            else
+                snprintf(text, size, "%d%%", tenths / 10);
+        } else {
+            if (padded)
+                snprintf(text, size, "%*d.%d%%", field_width - 3,
+                         tenths / 10, tenths % 10);
+            else
+                snprintf(text, size, "%d.%d%%", tenths / 10, tenths % 10);
+        }
     } else if (index == PARAM_ATTACK
             || index == PARAM_RELEASE
             || index == PARAM_VOLUME
             || index == PARAM_PAN_DIVERGENCE
             || index == PARAM_REVERB
-            || index == PARAM_REVERB_FEEDBACK
             || index == PARAM_REVERB_SIZE
             || index == PARAM_REVERB_DAMP) {
         if (padded)
@@ -838,6 +950,17 @@ static void format_parameter_value(int index, char *text, size_t size,
         else
             snprintf(text, size, "%d", parameters[index].value);
     }
+}
+
+static bool parameter_is_visible(int index)
+{
+    bool synchronized = parameters[PARAM_CLOCK].value != 0;
+
+    if (index == PARAM_BPM || index == PARAM_DIVISION)
+        return synchronized;
+    if (index == PARAM_INTERVAL)
+        return !synchronized;
+    return true;
 }
 
 static void draw_settings(void)
@@ -855,17 +978,13 @@ static void draw_settings(void)
     draw_text(settings_framebuffer, 18, 0, "VOICE FX", false);
     draw_line(settings_framebuffer, 0, 7, 39, 7, ink);
     draw_line(settings_framebuffer, 144, 7, 207, 7, ink);
-    if (microphone_recording)
-        snprintf(text, sizeof(text), "REC");
-    else if (microphone_sample_active)
-        snprintf(text, sizeof(text), "MIC");
-    else
-        snprintf(text, sizeof(text), "S%02d", selected_sample + 1);
-    draw_text(settings_framebuffer, 8, 0, text, false);
     snprintf(text, sizeof(text), "G%02X", grain_count & 0xFF);
     draw_text(settings_framebuffer, 27, 0, text, false);
 
     for (unsigned int i = 0; i < sizeof(parameters) / sizeof(parameters[0]); i++) {
+        if (!parameter_is_visible(i))
+            continue;
+
         Parameter *parameter = &parameters[i];
         int row = parameter_rows[i];
         int column = parameter_columns[i];
@@ -879,6 +998,9 @@ static void draw_settings(void)
             draw_text(settings_framebuffer, 14, row, parameter->unit, false);
     }
 
+    if (!parameter_is_visible(selected_parameter))
+        selected_parameter = PARAM_CLOCK;
+
     format_parameter_value(selected_parameter, selected_text,
                            sizeof(selected_text), 0);
     int selected_width = 5;
@@ -887,9 +1009,9 @@ static void draw_settings(void)
     draw_text(settings_framebuffer, selected_x,
               parameter_rows[selected_parameter], selected_text, true);
 
-    draw_text(settings_framebuffer, 0, 13, "POSITION", false);
+    draw_text(settings_framebuffer, 0, 14, "POSITION", false);
     snprintf(text, sizeof(text), "%02X", playhead_x);
-    draw_text(settings_framebuffer, 10, 13, text, false);
+    draw_text(settings_framebuffer, 10, 14, text, false);
     if (network_state.status == NETWORK_READY) {
         snprintf(text, sizeof(text), "OSC %d RX %04X", NETWORK_OSC_PORT,
                  (unsigned int)network_state.packets_received & 0xFFFF);
@@ -908,26 +1030,9 @@ static void draw_settings(void)
         draw_text(settings_framebuffer, 0, 16, "NET OFF", false);
         draw_text(settings_framebuffer, 0, 17, "START RETRY", false);
     }
-    if (microphone_recording) {
-        int hundredths = microphone_capture_samples * 100 / SAMPLE_RATE;
-        snprintf(text, sizeof(text), "RECORD %d.%02d S", hundredths / 100,
-                 hundredths % 100);
-        draw_text(settings_framebuffer, 0, 18, text, true);
-    } else if (microphone_sample_active) {
-        static const char *mode_names[MICROPHONE_PCM_MODE_COUNT] = {
-            "NATIVE", "SIGN", "SWAP", "BOTH"
-        };
-        snprintf(text, sizeof(text), "PCM %s",
-                 mode_names[microphone_pcm_mode]);
-        draw_text(settings_framebuffer, 0, 18, text, false);
-    }
-    draw_text(settings_framebuffer, 0, 19, "SELECT SAMPLES", false);
-    draw_text(settings_framebuffer, 18, 19, "L FREEZE", false);
-    draw_text(settings_framebuffer, 0, 20, "R HOLD RECORD", false);
-    draw_text(settings_framebuffer, 0, 21, "D-PAD MOVE", false);
-    draw_text(settings_framebuffer, 17, 21, "B+PAD EDIT", false);
-    draw_text(settings_framebuffer, 0, 22, "B TRIGGER", false);
-    draw_text(settings_framebuffer, 17, 22, "X RESET", false);
+    draw_output_meter();
+
+    draw_microphone_status();
 }
 
 static void draw_sample_menu(void)
@@ -993,24 +1098,106 @@ static s16 clamp_audio(s32 value)
 
 static void configure_reverb(void)
 {
-    static const int base_lengths[FDN_LINES] = { 421, 613, 809, 1013 };
-    int scale = 55 + parameters[PARAM_REVERB_SIZE].value;
+    /*
+     * A compact Freeverb-style topology: eight irregular parallel combs per
+     * channel, followed by four serial all-pass diffusers. The deliberately
+     * non-arithmetic lengths avoid the clustered modes of the old four-line
+     * FDN. Small unequal right-channel offsets create stereo width without
+     * polarity cancellation when the output is heard in mono.
+     */
+    static const int comb_base[FREEVERB_COMBS] = {
+        719, 929, 1217, 1559, 1999, 2503, 3067, 3631
+    };
+    static const int comb_right_offset[FREEVERB_COMBS] = {
+        23, 31, 37, 43, 47, 53, 59, 61
+    };
+    static const int allpass_base[FREEVERB_ALLPASSES] = {
+        127, 281, 479, 733
+    };
+    static const int allpass_right_offset[FREEVERB_ALLPASSES] = {
+        17, 23, 29, 31
+    };
+    int scale = 40 + parameters[PARAM_REVERB_SIZE].value * 60 / 100;
 
-    for (int i = 0; i < FDN_LINES; i++) {
-        int length = base_lengths[i] * scale / 100;
-        if (length < 64)
-            length = 64;
-        if (length > FDN_MAX_DELAY)
-            length = FDN_MAX_DELAY;
-        fdn_length[i] = length;
+    for (int channel = 0; channel < FREEVERB_CHANNELS; channel++) {
+        for (int comb = 0; comb < FREEVERB_COMBS; comb++) {
+            int length = comb_base[comb] * scale / 100;
+            if (channel)
+                length += comb_right_offset[comb];
+            if (length < 64)
+                length = 64;
+            if (length > FREEVERB_COMB_MAX_DELAY)
+                length = FREEVERB_COMB_MAX_DELAY;
+            reverb_comb_length[channel][comb] = length;
+        }
+
+        for (int allpass = 0; allpass < FREEVERB_ALLPASSES; allpass++) {
+            int length = allpass_base[allpass] * scale / 100;
+            if (channel)
+                length += allpass_right_offset[allpass];
+            if (length < 32)
+                length = 32;
+            if (length > FREEVERB_ALLPASS_MAX_DELAY)
+                length = FREEVERB_ALLPASS_MAX_DELAY;
+            reverb_allpass_length[channel][allpass] = length;
+        }
     }
 
     bool freeze = parameters[PARAM_REVERB_FREEZE].value != 0;
-    fdn_feedback_q15 = freeze ? 32768
-        : parameters[PARAM_REVERB_FEEDBACK].value * 32767 / 100;
-    fdn_damp_q15 = 32767 - parameters[PARAM_REVERB_DAMP].value * 260;
-    fdn_wet = parameters[PARAM_REVERB].value;
-    fdn_freeze = freeze;
+    reverb_feedback_q15 = freeze ? 32768
+        : parameters[PARAM_REVERB_FEEDBACK].value * 32767 / 1000;
+    reverb_damp_q15 = 32767 - parameters[PARAM_REVERB_DAMP].value * 260;
+    reverb_wet = parameters[PARAM_REVERB].value;
+    reverb_freeze = freeze;
+}
+
+static bool update_output_meter(void)
+{
+    output_meter_update_frames++;
+    if (output_meter_update_frames < METER_UPDATE_FRAMES)
+        return false;
+    output_meter_update_frames = 0;
+
+    int block_peak[2];
+    int old_ime = enterCriticalSection();
+    for (int channel = 0; channel < 2; channel++) {
+        block_peak[channel] = output_meter_block_peak[channel];
+        output_meter_block_peak[channel] = 0;
+    }
+    leaveCriticalSection(old_ime);
+
+    bool changed = false;
+    for (int channel = 0; channel < 2; channel++) {
+        if (block_peak[channel] >= output_meter_level[channel])
+            output_meter_level[channel] = block_peak[channel];
+        else
+            output_meter_level[channel] =
+                output_meter_level[channel] * 7 / 8;
+
+        int percent = audio_meter_percent(output_meter_level[channel]);
+        if (percent != output_meter_percent[channel]) {
+            output_meter_percent[channel] = percent;
+            changed = true;
+        }
+    }
+
+    int instant_peak = block_peak[0] > block_peak[1]
+        ? block_peak[0] : block_peak[1];
+    if (instant_peak > 0 && instant_peak >= output_meter_peak) {
+        output_meter_peak = instant_peak;
+        output_meter_peak_hold_ticks = METER_PEAK_HOLD_TICKS;
+    } else if (output_meter_peak_hold_ticks > 0) {
+        output_meter_peak_hold_ticks--;
+    } else if (output_meter_peak > 0) {
+        output_meter_peak -= (output_meter_peak + 31) / 32;
+    }
+
+    int peak_db = audio_peak_dbfs(output_meter_peak);
+    if (peak_db != output_meter_peak_db) {
+        output_meter_peak_db = peak_db;
+        changed = true;
+    }
+    return changed;
 }
 
 static void configure_output_filter(void)
@@ -1041,7 +1228,7 @@ static int random_signed(int amplitude)
     return (int)(next_random() % (u32)(amplitude * 2 + 1)) - amplitude;
 }
 
-static void launch_audio_grain(int x, int pitch)
+static void launch_audio_grain(int x, int pitch_cents)
 {
     int total_samples = sample_count();
     if (total_samples <= 0)
@@ -1057,11 +1244,6 @@ static void launch_audio_grain(int x, int pitch)
     if (start + length > total_samples)
         start = total_samples - length;
     start &= ~1;
-
-    if (pitch < -24)
-        pitch = -24;
-    if (pitch > 24)
-        pitch = 24;
 
     int volume = parameters[PARAM_VOLUME].value;
     int clip_gain_q12 = audio_db_gain_q12(parameters[PARAM_GAIN].value);
@@ -1080,7 +1262,7 @@ static void launch_audio_grain(int x, int pitch)
     voice->active = false;
     voice->source = sample_data() + start;
     voice->position_q16 = 0;
-    voice->step_q16 = pitch_frequencies[pitch + 24] * 4;
+    voice->step_q16 = audio_pitch_step_q16(pitch_cents);
     voice->length = length;
     voice->attack_samples = length * parameters[PARAM_ATTACK].value / 100;
     voice->release_samples = length * parameters[PARAM_RELEASE].value / 100;
@@ -1129,9 +1311,12 @@ static void update_audio_scheduler(void)
     if (x >= SCREEN_WIDTH)
         x = SCREEN_WIDTH - 1;
 
-    int pitch = parameters[PARAM_PITCH].value
-              + random_signed(parameters[PARAM_PITCH_DEVIATION].value);
-    launch_audio_grain(x, pitch);
+    int pitch_cents =
+        (parameters[PARAM_PITCH].value
+         + random_signed(parameters[PARAM_PITCH_DEVIATION].value)) * 100
+        + parameters[PARAM_FINE_TUNE].value
+        + random_signed(parameters[PARAM_FINE_DEVIATION].value);
+    launch_audio_grain(x, pitch_cents);
     audio_burst_remaining--;
 
     if (audio_burst_remaining <= 0 && touch_gate_active)
@@ -1154,18 +1339,25 @@ static mm_word audio_stream_callback(mm_word length, mm_addr destination,
 {
     (void)format;
     s16 *output = (s16 *)destination;
-    int delay_length[FDN_LINES];
-    int feedback_q15 = fdn_feedback_q15;
-    int damp_q15 = fdn_damp_q15;
-    int wet_level = fdn_wet;
-    bool freeze = fdn_freeze;
+    int comb_length[FREEVERB_CHANNELS][FREEVERB_COMBS];
+    int allpass_length[FREEVERB_CHANNELS][FREEVERB_ALLPASSES];
+    int feedback_q15 = reverb_feedback_q15;
+    int damp_q15 = reverb_damp_q15;
+    int wet_level = reverb_wet;
+    bool freeze = reverb_freeze;
     int highpass_enabled = output_highpass_enabled;
     int highpass_alpha_q15 = output_highpass_alpha_q15;
     int lowpass_enabled = output_lowpass_enabled;
     int lowpass_alpha_q15 = output_lowpass_alpha_q15;
 
-    for (int line = 0; line < FDN_LINES; line++)
-        delay_length[line] = fdn_length[line];
+    for (int channel = 0; channel < FREEVERB_CHANNELS; channel++) {
+        for (int comb = 0; comb < FREEVERB_COMBS; comb++)
+            comb_length[channel][comb] =
+                reverb_comb_length[channel][comb];
+        for (int allpass = 0; allpass < FREEVERB_ALLPASSES; allpass++)
+            allpass_length[channel][allpass] =
+                reverb_allpass_length[channel][allpass];
+    }
 
     for (mm_word frame = 0; frame < length; frame++) {
         update_audio_scheduler();
@@ -1201,51 +1393,35 @@ static mm_word audio_stream_callback(mm_word length, mm_addr destination,
             voice->position_q16 += voice->step_q16;
         }
 
-        int fdn_input[FDN_LINES] = { 0, 0, 0, 0 };
-        if (!freeze) {
-            int send_left = clamp_audio(dry_left);
-            int send_right = clamp_audio(dry_right);
-            audio_fdn_encode_stereo(send_left, send_right, fdn_input);
-        }
-
-        int delayed[FDN_LINES];
-        for (int line = 0; line < FDN_LINES; line++) {
-            if (fdn_position[line] >= delay_length[line])
-                fdn_position[line] = 0;
-            delayed[line] = fdn_delay[line][fdn_position[line]];
-        }
-
-        s32 matrix[FDN_LINES] = {
-            (delayed[0] + delayed[1] + delayed[2] + delayed[3]) >> 1,
-            (delayed[0] - delayed[1] + delayed[2] - delayed[3]) >> 1,
-            (delayed[0] + delayed[1] - delayed[2] - delayed[3]) >> 1,
-            (delayed[0] - delayed[1] - delayed[2] + delayed[3]) >> 1,
-        };
-
-        for (int line = 0; line < FDN_LINES; line++) {
-            s32 target = clamp_audio(matrix[line]);
-            if (freeze)
-                fdn_damped[line] = target;
-            else
-                fdn_damped[line] += ((target - fdn_damped[line]) * damp_q15) >> 15;
-            s32 feedback = (fdn_damped[line] * feedback_q15) >> 15;
-            fdn_delay[line][fdn_position[line]] = clamp_audio(
-                fdn_input[line] + feedback);
-            fdn_position[line]++;
-        }
-
-        s32 wet_left = audio_fdn_decode_left(delayed);
-        s32 wet_right = audio_fdn_decode_right(delayed);
+        int wet_left;
+        int wet_right;
+        freeverb_lite_process(
+            &reverb_state, clamp_audio(dry_left), clamp_audio(dry_right),
+            comb_length, allpass_length, feedback_q15, damp_q15, freeze,
+            &wet_left, &wet_right);
         int mixed_left = audio_wet_dry_mix(dry_left, wet_left, wet_level);
         int mixed_right = audio_wet_dry_mix(dry_right, wet_right, wet_level);
-        output[frame * 2] = clamp_audio(output_filter_process(
+        int output_left = clamp_audio(output_filter_process(
             &output_filter_state[0], mixed_left,
             highpass_enabled, highpass_alpha_q15,
             lowpass_enabled, lowpass_alpha_q15));
-        output[frame * 2 + 1] = clamp_audio(output_filter_process(
+        int output_right = clamp_audio(output_filter_process(
             &output_filter_state[1], mixed_right,
             highpass_enabled, highpass_alpha_q15,
             lowpass_enabled, lowpass_alpha_q15));
+        output[frame * 2] = output_left;
+        output[frame * 2 + 1] = output_right;
+
+        int peak_left = output_left < 0 ? -output_left : output_left;
+        int peak_right = output_right < 0 ? -output_right : output_right;
+        if (peak_left > 32767)
+            peak_left = 32767;
+        if (peak_right > 32767)
+            peak_right = 32767;
+        if (peak_left > output_meter_block_peak[0])
+            output_meter_block_peak[0] = peak_left;
+        if (peak_right > output_meter_block_peak[1])
+            output_meter_block_peak[1] = peak_right;
     }
 
     return length;
@@ -1278,6 +1454,13 @@ static void start_burst(int x)
     burst_request_serial++;
 }
 
+static void start_burst_with_count(int x, int count)
+{
+    burst_request_center = x;
+    burst_request_count = count;
+    burst_request_serial++;
+}
+
 static void cancel_burst(void)
 {
     touch_gate_active = false;
@@ -1290,6 +1473,8 @@ static void reset_parameters(void)
     parameters[PARAM_RANGE].value = 24;
     parameters[PARAM_PITCH].value = 0;
     parameters[PARAM_PITCH_DEVIATION].value = 0;
+    parameters[PARAM_FINE_TUNE].value = 0;
+    parameters[PARAM_FINE_DEVIATION].value = 0;
     parameters[PARAM_CLOCK].value = 1;
     parameters[PARAM_BPM].value = 98;
     parameters[PARAM_DIVISION].value = 0;
@@ -1302,11 +1487,11 @@ static void reset_parameters(void)
     parameters[PARAM_GAIN].value = 0;
     parameters[PARAM_VOLUME].value = 100;
     parameters[PARAM_PAN].value = 0;
-    parameters[PARAM_PAN_DIVERGENCE].value = 100;
-    parameters[PARAM_REVERB].value = 70;
-    parameters[PARAM_REVERB_FEEDBACK].value = 99;
+    parameters[PARAM_PAN_DIVERGENCE].value = 50;
+    parameters[PARAM_REVERB].value = 100;
+    parameters[PARAM_REVERB_FEEDBACK].value = 999;
     parameters[PARAM_REVERB_SIZE].value = 100;
-    parameters[PARAM_REVERB_DAMP].value = 10;
+    parameters[PARAM_REVERB_DAMP].value = 5;
     parameters[PARAM_REVERB_FREEZE].value = 0;
     parameters[PARAM_HIGHPASS].value = 0;
     parameters[PARAM_LOWPASS].value = 8000;
@@ -1343,6 +1528,77 @@ static bool load_sample(int index)
     rebuild_waveform();
     render_waveform();
     return true;
+}
+
+static int next_kiosk_interval_frames(void)
+{
+    return KIOSK_MIN_INTERVAL_FRAMES
+         + (int)(next_random() % KIOSK_INTERVAL_SPAN_FRAMES);
+}
+
+static int next_kiosk_position(void)
+{
+    return SCREEN_WIDTH / 4
+         + (int)(next_random() % (u32)(SCREEN_WIDTH / 2));
+}
+
+static int next_kiosk_sample(void)
+{
+    int count = bank_sample_count();
+    if (count <= 1)
+        return 0;
+
+    int next = (int)(next_random() % (u32)(count - 1));
+    if (next >= selected_sample)
+        next++;
+    return next;
+}
+
+static void disable_kiosk_mode(void)
+{
+    if (!kiosk_mode_active)
+        return;
+
+    kiosk_mode_active = false;
+    kiosk_frames_until_change = 0;
+    kiosk_refreeze_countdown = 0;
+    render_waveform();
+}
+
+static bool update_kiosk_mode(void)
+{
+    if (!kiosk_mode_active)
+        return false;
+
+    bool settings_changed = false;
+    if (kiosk_refreeze_countdown > 0) {
+        kiosk_refreeze_countdown--;
+        if (kiosk_refreeze_countdown == 0) {
+            parameters[PARAM_REVERB_FREEZE].value = 1;
+            configure_reverb();
+            settings_changed = true;
+        }
+    }
+
+    if (kiosk_frames_until_change > 0)
+        kiosk_frames_until_change--;
+    if (kiosk_frames_until_change == 0) {
+        load_sample(next_kiosk_sample());
+        playhead_x = next_kiosk_position();
+        touch_gate_center = playhead_x;
+        rebuild_waveform();
+        render_waveform();
+        parameters[PARAM_PITCH].value =
+            kiosk_pitches[next_random()
+                % (sizeof(kiosk_pitches) / sizeof(kiosk_pitches[0]))];
+        parameters[PARAM_REVERB_FREEZE].value = 0;
+        configure_reverb();
+        start_burst(playhead_x);
+        kiosk_refreeze_countdown = KIOSK_REFREEZE_FRAMES;
+        kiosk_frames_until_change = next_kiosk_interval_frames();
+        settings_changed = true;
+    }
+    return settings_changed;
 }
 
 static void microphone_buffer_callback(void *completed_buffer, int length)
@@ -1454,6 +1710,10 @@ static int osc_parameter_index(const char *address)
         { "/grain/pitch", PARAM_PITCH },
         { "/grain/pitchdev", PARAM_PITCH_DEVIATION },
         { "/grain/pitch/deviation", PARAM_PITCH_DEVIATION },
+        { "/grain/fine", PARAM_FINE_TUNE },
+        { "/grain/finetune", PARAM_FINE_TUNE },
+        { "/grain/finedev", PARAM_FINE_DEVIATION },
+        { "/grain/fine/deviation", PARAM_FINE_DEVIATION },
         { "/grain/clock", PARAM_CLOCK },
         { "/grain/bpm", PARAM_BPM },
         { "/grain/division", PARAM_DIVISION },
@@ -1542,6 +1802,19 @@ static void apply_osc_message(const OscMessage *message, void *context_pointer)
         value = division_index;
     }
 
+    if (parameter_index == PARAM_REVERB_FEEDBACK) {
+        if (message->argument_type == OSC_ARGUMENT_FLOAT) {
+            float percent = message->float_value;
+            if (percent < 99.0f)
+                value = (int)(percent + (percent >= 0.0f ? 0.5f : -0.5f))
+                      * 10;
+            else
+                value = (int)(percent * 10.0f + 0.5f);
+        } else {
+            value *= 10;
+        }
+    }
+
     Parameter *parameter = &parameters[parameter_index];
     if (value < parameter->minimum)
         value = parameter->minimum;
@@ -1590,7 +1863,15 @@ static bool receive_osc(void)
 static void nudge_parameter(int amount)
 {
     Parameter *parameter = &parameters[selected_parameter];
-    parameter->value += amount;
+    if (selected_parameter == PARAM_REVERB_FEEDBACK
+            && (amount == -1 || amount == 1))
+        parameter->value =
+            audio_feedback_nudge_tenths(parameter->value, amount);
+    else if (selected_parameter == PARAM_REVERB_FEEDBACK)
+        parameter->value =
+            (parameter->value / 10 + amount / 10) * 10;
+    else
+        parameter->value += amount;
     if (parameter->value < parameter->minimum)
         parameter->value = parameter->minimum;
     if (parameter->value > parameter->maximum)
@@ -1607,6 +1888,8 @@ static void move_parameter_cursor(int horizontal, int vertical)
             int best = -1;
             int best_distance = 100;
             for (int i = 0; i < PARAM_COUNT; i++) {
+                if (!parameter_is_visible(i))
+                    continue;
                 int column = parameter_columns[i] == 0 ? 0 : 1;
                 if (column != target_column)
                     continue;
@@ -1628,6 +1911,8 @@ static void move_parameter_cursor(int horizontal, int vertical)
         int best_row = vertical > 0 ? 100 : -1;
 
         for (int i = 0; i < PARAM_COUNT; i++) {
+            if (!parameter_is_visible(i))
+                continue;
             int candidate_column = parameter_columns[i] == 0 ? 0 : 1;
             int row = parameter_rows[i];
             if (candidate_column != column)
@@ -1645,6 +1930,8 @@ static void move_parameter_cursor(int horizontal, int vertical)
         if (best < 0) {
             best_row = vertical > 0 ? 100 : -1;
             for (int i = 0; i < PARAM_COUNT; i++) {
+                if (!parameter_is_visible(i))
+                    continue;
                 int candidate_column = parameter_columns[i] == 0 ? 0 : 1;
                 int row = parameter_rows[i];
                 if (candidate_column != column)
@@ -1680,12 +1967,23 @@ int main(void)
     waveform_framebuffer = bgGetGfxPtr(waveform_bg);
 
     initialize_sample_bank();
-    load_sample(0);
+    random_state ^= (u32)time(NULL);
+    int startup_sample =
+        (int)(next_random() % (u32)bank_sample_count());
+    load_sample(startup_sample);
+    parameters[PARAM_PITCH].value =
+        startup_pitches[next_random()
+            % (sizeof(startup_pitches) / sizeof(startup_pitches[0]))];
     initialize_audio();
     initialize_microphone();
     network_initialize(&network_state);
+    playhead_x = next_kiosk_position();
+    touch_gate_center = playhead_x;
     rebuild_waveform();
     render_waveform();
+    start_burst_with_count(playhead_x, STARTUP_GRAINS);
+    kiosk_refreeze_countdown = KIOSK_REFREEZE_FRAMES;
+    kiosk_frames_until_change = next_kiosk_interval_frames();
     draw_current_page();
 
     while (1) {
@@ -1695,11 +1993,20 @@ int main(void)
         int up = keysUp();
         int held = keysHeld();
         bool settings_changed = false;
+        if (kiosk_mode_active
+                && ((down | up | held) & KIOSK_INPUT_MASK) != 0)
+            disable_kiosk_mode();
         if (network_update(&network_state))
             settings_changed = true;
-        if (receive_osc())
+        if (receive_osc()) {
+            disable_kiosk_mode();
             settings_changed = true;
+        }
         if (drain_grain_markers())
+            settings_changed = true;
+        if (update_output_meter() && !sample_menu_open)
+            draw_output_meter();
+        if (update_kiosk_mode())
             settings_changed = true;
 
         if ((down & KEY_START) && network_state.status != NETWORK_READY) {
@@ -1711,8 +2018,8 @@ int main(void)
             start_microphone_recording();
             settings_changed = true;
         }
-        if (microphone_recording)
-            settings_changed = true;
+        if (microphone_recording && !sample_menu_open)
+            draw_microphone_status();
         if (microphone_recording
                 && ((up & KEY_R) || microphone_buffer_full)) {
             finish_microphone_recording();

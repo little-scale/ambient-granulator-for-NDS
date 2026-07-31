@@ -2,6 +2,7 @@
 #include <stdio.h>
 
 #include "audio_controls.h"
+#include "freeverb_lite.h"
 #include "output_filter.h"
 
 int main(void)
@@ -22,22 +23,68 @@ int main(void)
     assert(audio_db_gain_q12(6) == 8173);
     assert(audio_db_gain_q12(18) == 32536);
 
-    int fdn_input[4];
-    audio_fdn_encode_stereo(1000, 0, fdn_input);
-    assert(fdn_input[0] == 250);
-    assert(fdn_input[1] == 250);
-    assert(fdn_input[2] == 250);
-    assert(fdn_input[3] == -250);
-    assert(audio_fdn_decode_left(fdn_input) == 250);
-    assert(audio_fdn_decode_right(fdn_input) == 0);
+    assert(audio_pitch_step_q16(0) == 65536);
+    assert(audio_pitch_step_q16(1200) == 131072);
+    assert(audio_pitch_step_q16(-1200) == 32768);
+    assert(audio_pitch_step_q16(50) > audio_pitch_step_q16(0));
+    assert(audio_pitch_step_q16(50) < audio_pitch_step_q16(100));
+    assert(audio_pitch_step_q16(-50) < audio_pitch_step_q16(0));
+    assert(audio_pitch_step_q16(-50) > audio_pitch_step_q16(-100));
+    assert(audio_pitch_step_q16(2401) == audio_pitch_step_q16(2400));
+    assert(audio_pitch_step_q16(-2401) == audio_pitch_step_q16(-2400));
 
-    audio_fdn_encode_stereo(0, 1000, fdn_input);
-    assert(audio_fdn_decode_left(fdn_input) == 0);
-    assert(audio_fdn_decode_right(fdn_input) == 250);
+    assert(audio_feedback_nudge_tenths(980, 1) == 990);
+    assert(audio_feedback_nudge_tenths(990, 1) == 991);
+    assert(audio_feedback_nudge_tenths(998, 1) == 999);
+    assert(audio_feedback_nudge_tenths(999, 1) == 999);
+    assert(audio_feedback_nudge_tenths(999, -1) == 998);
+    assert(audio_feedback_nudge_tenths(991, -1) == 990);
+    assert(audio_feedback_nudge_tenths(990, -1) == 980);
 
-    audio_fdn_encode_stereo(1000, 1000, fdn_input);
-    assert(audio_fdn_decode_left(fdn_input) == 250);
-    assert(audio_fdn_decode_right(fdn_input) == 250);
+    assert(audio_peak_dbfs(32767) == 0);
+    assert(audio_peak_dbfs(16422) == -6);
+    assert(audio_peak_dbfs(1036) == -30);
+    assert(audio_peak_dbfs(33) == -60);
+    assert(audio_peak_dbfs(0) == -60);
+    assert(audio_meter_percent(32767) == 100);
+    assert(audio_meter_percent(1036) == 50);
+    assert(audio_meter_percent(0) == 0);
+
+    static FreeverbLiteState reverb;
+    static const int comb_length[FREEVERB_CHANNELS][FREEVERB_COMBS] = {
+        { 31, 43, 59, 73, 97, 127, 157, 191 },
+        { 37, 47, 67, 83, 103, 137, 163, 199 },
+    };
+    static const int
+        allpass_length[FREEVERB_CHANNELS][FREEVERB_ALLPASSES] = {
+            { 7, 13, 19, 29 },
+            { 11, 17, 23, 31 },
+        };
+    long long reverb_energy = 0;
+    long long frozen_late_energy = 0;
+    long long stereo_difference = 0;
+    for (int frame = 0; frame < 12000; frame++) {
+        int input = frame < 512 ? ((frame & 16) ? 12000 : -12000) : 0;
+        bool freeze = frame >= 1024;
+        int wet_left;
+        int wet_right;
+        freeverb_lite_process(
+            &reverb, input, input, comb_length, allpass_length,
+            freeze ? 32768 : 30000, 32767, freeze,
+            &wet_left, &wet_right);
+        int absolute_left = wet_left < 0 ? -wet_left : wet_left;
+        int absolute_right = wet_right < 0 ? -wet_right : wet_right;
+        int difference = wet_left - wet_right;
+        if (difference < 0)
+            difference = -difference;
+        reverb_energy += absolute_left + absolute_right;
+        stereo_difference += difference;
+        if (frame >= 10000)
+            frozen_late_energy += absolute_left + absolute_right;
+    }
+    assert(reverb_energy > 0);
+    assert(stereo_difference > 0);
+    assert(frozen_late_energy > 0);
 
     int lowpass_alpha = output_filter_lowpass_alpha_q15(1000, 16384);
     int highpass_alpha = output_filter_highpass_alpha_q15(1000, 16384);
@@ -67,6 +114,6 @@ int main(void)
     assert(highpass_first > 0);
     assert(highpass_later >= 0 && highpass_later < highpass_first);
 
-    puts("gain, stereo FDN, output filters, pan and wet/dry controls passed");
+    puts("gain, Freeverb-lite, output filters, pan and wet/dry controls passed");
     return 0;
 }

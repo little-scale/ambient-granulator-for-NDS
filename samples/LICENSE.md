@@ -2,8 +2,9 @@
 
 Copyright © 2026 Sebastian Tomczak.
 
-The original audio recordings in this directory—`piano.wav` and
-`sample1.wav`—are licensed under the [Creative Commons Attribution 4.0
+The original audio recordings in this directory—`01 - piano.wav`,
+`03 - piano.wav`, `05 - piano.wav`, `07 - piano.wav`, and
+`18 - piano.wav`—are licensed under the [Creative Commons Attribution 4.0
 International licence](https://creativecommons.org/licenses/by/4.0/).
 
 Suggested attribution:

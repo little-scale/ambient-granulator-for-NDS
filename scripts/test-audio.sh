@@ -36,15 +36,21 @@ docker run --rm \
             exit 1
         fi
 
-        sleep 0.2
+        # Let the automatic opening burst complete and its scheduled Freeze
+        # engage, then explicitly unfreeze before testing a manual burst.
+        sleep 2
         xdotool windowfocus --sync "$window"
+        xdotool keydown q
+        sleep 0.05
+        xdotool keyup q
+        sleep 0.2
         for _ in 1 2 3 4; do
             xdotool keydown z
             sleep 0.02
             xdotool keyup z
             sleep 0.03
         done
-        sleep 0.1
+        sleep 2
         kill "$emulator_pid"
         wait "$emulator_pid" 2>/dev/null || true
 

@@ -15,3 +15,7 @@ docker run --rm \
             make "$@"
         fi
     ' bash "$@"
+
+if [ "${1:-}" != "clean" ]; then
+    "$project_dir/scripts/stamp-rom.sh" "$project_dir/nds_granulator.nds"
+fi

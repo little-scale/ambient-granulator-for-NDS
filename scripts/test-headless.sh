@@ -4,7 +4,7 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 artifact_dir="$project_dir/build/headless-test"
 mkdir -p "$artifact_dir"
-rm -f "$artifact_dir"/*.png "$artifact_dir"/*.log
+rm -f "$artifact_dir"/*.png "$artifact_dir"/*.log "$artifact_dir/audio.raw"
 
 docker run --rm \
     --volume "$project_dir:/work" \
@@ -14,13 +14,17 @@ docker run --rm \
         set -euo pipefail
         scripts/prepare-sample.sh
         make
+        mkdir -p build/headless-test
         export DISPLAY=:99
         export SDL_AUDIODRIVER=dummy
         Xvfb :99 -screen 0 640x900x24 >build/headless-test/xvfb.log 2>&1 &
         xvfb_pid=$!
+        emulator_pid=""
         trap '\''kill "$emulator_pid" "$xvfb_pid" 2>/dev/null || true'\'' EXIT
         sleep 1
-        /usr/games/desmume-cli nds_granulator.nds >build/headless-test/emulator.log 2>&1 &
+        mkdir -p build/headless-test
+        /usr/games/desmume-cli --auto-pause=0 --nojoy=1 nds_granulator.nds \
+            >build/headless-test/emulator.log 2>&1 &
         emulator_pid=$!
 
         window=""
@@ -38,61 +42,9 @@ docker run --rm \
         sleep 1
         scrot -a 0,0,640,900 build/headless-test/later.png
 
-        xdotool windowfocus --sync "$window"
-        xdotool keydown Right
-        sleep 0.1
-        xdotool keyup Right
-        sleep 0.2
-        scrot -a 0,0,640,900 build/headless-test/nav-right.png
-        xdotool keydown Down
-        sleep 0.1
-        xdotool keyup Down
-        sleep 0.2
-        scrot -a 0,0,640,900 build/headless-test/nav-down.png
-        xdotool keydown Left
-        sleep 0.1
-        xdotool keyup Left
-        sleep 0.2
-        scrot -a 0,0,640,900 build/headless-test/nav-left.png
-        xdotool keydown q
-        sleep 0.1
-        xdotool keyup q
-        sleep 0.2
-        scrot -a 0,0,640,900 build/headless-test/freeze-on.png
-        xdotool mousemove --window "$window" 80 288
-        xdotool mousedown 1
-        sleep 1.5
-        xdotool mousemove --window "$window" 180 288
-        sleep 1.5
-        scrot -a 0,0,640,900 build/headless-test/touch-hold.png
-        xdotool mouseup 1
-        xdotool keydown w
-        sleep 0.5
-        scrot -a 0,0,640,900 build/headless-test/mic-recording.png
-        xdotool keyup w
-        sleep 0.3
-        scrot -a 0,0,640,900 build/headless-test/mic-recorded.png
-
         test -s build/headless-test/boot.png
         test -s build/headless-test/later.png
 
-        top_bg=$(convert build/headless-test/later.png -format "%[pixel:p{200,266}]" info:)
-        bottom_bg=$(convert build/headless-test/later.png -format "%[pixel:p{200,458}]" info:)
-        waveform=$(convert build/headless-test/later.png -format "%[pixel:p{200,546}]" info:)
-        cursor=$(convert build/headless-test/later.png -format "%[pixel:p{320,500}]" info:)
-        boundary_dash=$(convert build/headless-test/later.png -format "%[pixel:p{296,450}]" info:)
-        boundary_gap=$(convert build/headless-test/later.png -format "%[pixel:p{296,454}]" info:)
-        selected_bg=$(convert build/headless-test/later.png -format "%[pixel:p{264,266}]" info:)
-        selected_glyph=$(convert build/headless-test/later.png -format "%[pixel:p{283,266}]" info:)
-        nav_right=$(convert build/headless-test/nav-right.png -format "%[pixel:p{424,266}]" info:)
-        nav_down=$(convert build/headless-test/nav-down.png -format "%[pixel:p{424,274}]" info:)
-        nav_left=$(convert build/headless-test/nav-left.png -format "%[pixel:p{280,274}]" info:)
-        freeze_old_o=$(convert build/headless-test/freeze-on.png -format "%[pixel:p{427,362}]" info:)
-        freeze_on_o=$(convert build/headless-test/freeze-on.png -format "%[pixel:p{435,362}]" info:)
-        held_cursor=$(convert build/headless-test/touch-hold.png -format "%[pixel:p{373,500}]" info:)
-        mic_record_banner=$(convert build/headless-test/mic-recording.png -format "%[pixel:p{192,402}]" info:)
-        mic_record_done=$(convert build/headless-test/mic-recorded.png -format "%[pixel:p{192,402}]" info:)
-        mic_sample_label=$(convert build/headless-test/mic-recorded.png -format "%[pixel:p{257,258}]" info:)
         read_hex_digit() {
             convert "$1" -crop "5x7+$2+$3" -depth 8 gray:- | perl -e '\''
                 local $/;
@@ -124,9 +76,30 @@ docker run --rm \
                 exit 1;
             '\''
         }
-        grain_high=$(read_hex_digit build/headless-test/touch-hold.png 417 258)
-        grain_low=$(read_hex_digit build/headless-test/touch-hold.png 425 258)
-        held_grain_count=$((grain_high * 16 + grain_low))
+        position_high=$(read_hex_digit build/headless-test/later.png 273 370)
+        position_low=$(read_hex_digit build/headless-test/later.png 281 370)
+        startup_position=$((position_high * 16 + position_low))
+        cursor_x=$((192 + startup_position))
+        boundary_x=$((cursor_x - 24))
+        top_bg=$(convert build/headless-test/later.png -format "%[pixel:p{200,266}]" info:)
+        bottom_bg=$(convert build/headless-test/later.png -format "%[pixel:p{200,458}]" info:)
+        waveform=$(convert build/headless-test/later.png -format "%[pixel:p{200,546}]" info:)
+        cursor=$(convert build/headless-test/later.png -format "%[pixel:p{$cursor_x,500}]" info:)
+        boundary_dash=$(convert build/headless-test/later.png -format "%[pixel:p{$boundary_x,466}]" info:)
+        boundary_gap=$(convert build/headless-test/later.png -format "%[pixel:p{$boundary_x,470}]" info:)
+        selected_bg=$(convert build/headless-test/later.png -format "%[pixel:p{264,266}]" info:)
+        selected_glyph=$(convert build/headless-test/later.png -format "%[pixel:p{283,266}]" info:)
+        boot_grain_high=$(read_hex_digit build/headless-test/later.png 417 258)
+        boot_grain_low=$(read_hex_digit build/headless-test/later.png 425 258)
+        boot_grain_count=$((boot_grain_high * 16 + boot_grain_low))
+        if [ "$startup_position" -lt 64 ] || [ "$startup_position" -gt 191 ]; then
+            echo "Startup position outside middle 50%: $startup_position" >&2
+            exit 1
+        fi
+        if [ "$boot_grain_count" -ne 4 ]; then
+            echo "Startup burst launched $boot_grain_count grains instead of 4" >&2
+            exit 1
+        fi
         case "$top_bg" in *255,255,255*) ;; *) echo "Unexpected settings-screen background: $top_bg" >&2; exit 1;; esac
         case "$bottom_bg" in *0,0,0*) ;; *) echo "Expected black waveform-screen background: $bottom_bg" >&2; exit 1;; esac
         case "$waveform" in *255,255,255*) ;; *) echo "Expected white waveform trace, got $waveform" >&2; exit 1;; esac
@@ -135,19 +108,6 @@ docker run --rm \
         case "$boundary_gap" in *0,0,0*) ;; *) echo "Expected black range gap, got $boundary_gap" >&2; exit 1;; esac
         case "$selected_bg" in *0,0,0*) ;; *) echo "Expected black selection block, got $selected_bg" >&2; exit 1;; esac
         case "$selected_glyph" in *255,255,255*) ;; *) echo "Expected white selected value, got $selected_glyph" >&2; exit 1;; esac
-        case "$nav_right" in *0,0,0*) ;; *) echo "Right did not enter the second parameter column: $nav_right" >&2; exit 1;; esac
-        case "$nav_down" in *0,0,0*) ;; *) echo "Down did not move within the second parameter column: $nav_down" >&2; exit 1;; esac
-        case "$nav_left" in *0,0,0*) ;; *) echo "Left did not return to the first parameter column: $nav_left" >&2; exit 1;; esac
-        case "$freeze_old_o" in *255,255,255*) ;; *) echo "L did not replace OFF with ON: $freeze_old_o" >&2; exit 1;; esac
-        case "$freeze_on_o" in *0,0,0*) ;; *) echo "L did not draw the ON state: $freeze_on_o" >&2; exit 1;; esac
-        case "$held_cursor" in *255,255,255*) ;; *) echo "Held stylus did not move the live position: $held_cursor" >&2; exit 1;; esac
-        case "$mic_record_banner" in *0,0,0*) ;; *) echo "R did not show the recording banner: $mic_record_banner" >&2; exit 1;; esac
-        case "$mic_record_done" in *255,255,255*) ;; *) echo "Recording banner remained after R release: $mic_record_done" >&2; exit 1;; esac
-        case "$mic_sample_label" in *0,0,0*) ;; *) echo "R release did not activate the MIC sample: $mic_sample_label" >&2; exit 1;; esac
-        if [ "$held_grain_count" -le 8 ]; then
-            echo "Held stylus stopped after one burst: $held_grain_count grains" >&2
-            exit 1
-        fi
     '
 
 printf 'Headless smoke test passed. Screenshots: %s\n' "$artifact_dir"

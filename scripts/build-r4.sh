@@ -13,3 +13,5 @@ docker run --rm \
         NDS_SAMPLE_BANK_CAPACITY=1048576 scripts/prepare-sample.sh
         make NAME=nds_granulator_r4
     '
+
+"$project_dir/scripts/stamp-rom.sh" "$project_dir/nds_granulator_r4.nds"
