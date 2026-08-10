@@ -104,7 +104,7 @@ static Parameter parameters[] = {
     { "ATTACK",    50,   0,   50,  5,  20, "%" },
     { "RELEASE",   50,   0,   50,  5,  20, "%" },
     { "GAIN",       0, -24,   18,  1,   6, "DB" },
-    { "VOL",      100,   0,  200,  1,  10, "%" },
+    { "VOL",      400,   0,  400,  1,  10, "%" },
     { "PAN",        0, -100,  100,  1,  10, "%" },
     { "PN DEV",    50,   0,  100,  1,  10, "%" },
     { "REV",      100,   0,  100,  1,  10, "%" },
@@ -1485,7 +1485,7 @@ static void reset_parameters(void)
     parameters[PARAM_ATTACK].value = 50;
     parameters[PARAM_RELEASE].value = 50;
     parameters[PARAM_GAIN].value = 0;
-    parameters[PARAM_VOLUME].value = 100;
+    parameters[PARAM_VOLUME].value = 400;
     parameters[PARAM_PAN].value = 0;
     parameters[PARAM_PAN_DIVERGENCE].value = 50;
     parameters[PARAM_REVERB].value = 100;

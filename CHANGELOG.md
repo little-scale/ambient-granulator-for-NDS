@@ -3,6 +3,15 @@
 This project records user-facing changes in this file. Releases begin at
 `v0.1` and increase by `0.01` each time: `v0.11`, `v0.12`, `v0.13`, and so on.
 
+## [0.12] - 2026-08-10
+
+### Changed
+
+- Increased the Volume ceiling and factory/reset default to 400%, giving
+  quieter kiosk samples substantially more output level
+
+[0.12]: https://github.com/little-scale/ambient-granulator-for-NDS/releases/tag/v0.12
+
 ## [0.11] - 2026-08-01
 
 This release focuses on a smoother, wider and more controllable ambient sound,

@@ -87,10 +87,10 @@ diagnostics.
 ## Grain parameters
 
 The factory preset is 98 BPM at 1/8-note sync, ±24 px Range, 420 ms Length,
-50% Attack and Release, 0 dB Gain, 50% Pan deviation, 100% Reverb, 99.9%
-Feedback, 100% Size and 5% Damp. Pitch, Fine and Pan start centred at zero;
-both pitch deviations start at zero, and Freeze, HPF and LPF start off. Press
-**X** to restore this preset and centre the playhead.
+50% Attack and Release, 0 dB Gain, 400% Volume, 50% Pan deviation, 100%
+Reverb, 99.9% Feedback, 100% Size and 5% Damp. Pitch, Fine and Pan start
+centred at zero; both pitch deviations start at zero, and Freeze, HPF and LPF
+start off. Press **X** to restore this preset and centre the playhead.
 
 At startup, one bank sample is selected at random, Pitch is set to one of
 `0`, `+7`, `+12`, `+17`, or `+19` semitones, and the playhead is placed
@@ -139,7 +139,7 @@ kiosk mode again.
 - Length: 20 to 500 ms
 - Attack and release: 0 to 50% of the grain duration
 - Gain: -24 dB to +18 dB clip gain, defaulting to 0 dB
-- Volume: 0 to 200%
+- Volume: 0 to 400%, defaulting to 400%
 - Pan: -100% left to +100% right, with 0% centered
 - Pan divergence: random per-grain deviation around Pan, from 0 to 100%
 - Reverb: wet/dry crossfade from 0% (only dry grains) to 100% (only reverb)
@@ -298,7 +298,7 @@ Supported addresses:
 /grain/attack            0..50
 /grain/release           0..50
 /grain/gain              -24..18
-/grain/volume            0..200
+/grain/volume            0..400
 /grain/pan               -100..100
 /grain/pandiv            0..100
 /reverb/wet              0..100
